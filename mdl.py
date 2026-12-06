@@ -149,11 +149,12 @@ def kl_bits(boxes, ybin, p):
 # ----------------------------------------------------------------------------
 # The expansion BIP
 # ----------------------------------------------------------------------------
-def expand(boxes, col, X, ybin, n_tbins, b, budget, max_bins=128, time_limit=None):
+def expand(boxes, col, X, ybin, n_tbins, lower, upper, total_max=None, max_bins=128,
+           time_limit=None):
     """Refine every box on column `col`.  Per box, FD-bin its rows on the column;
     choose bins (x) to minimise the total number of islands subject to
-    count_k >= b_k for every target bin, sum_k (count_k - b_k) <= budget, and
-    every box keeping at least one non-empty bin.
+    lower_k <= count_k <= upper_k for every target bin, (optionally) the total
+    selected <= total_max, and every box keeping at least one non-empty bin.
 
     Returns (child boxes, n_islands, optimal) or None if infeasible / no solution."""
     blocks, nx = [], 0
@@ -188,18 +189,18 @@ def expand(boxes, col, X, ybin, n_tbins, b, budget, max_bins=128, time_limit=Non
         A = sparse.csr_matrix((vals, (r_idx, c_idx)), shape=(r, nv))
         constraints.append(LinearConstraint(A, -np.inf, 0.0))
 
-    # floors per target bin: count_k >= b_k
+    # per target bin: lower_k <= count_k <= upper_k
     q_r, q_c, q_v = [], [], []
     for bx, edges, bins, C, xo in blocks:
         ii, kk = np.nonzero(C)
         q_r.append(kk); q_c.append(xo + ii); q_v.append(C[ii, kk])
     Q = sparse.csr_matrix((np.concatenate(q_v).astype(float),
                            (np.concatenate(q_r), np.concatenate(q_c))), shape=(n_tbins, nv))
-    b = np.asarray(b, dtype=float)
-    constraints.append(LinearConstraint(Q, b, np.inf))
-    # budget on the excess: with the floors, sum_k (count_k - b_k) = total - sum b
-    total_row = sparse.csr_matrix(Q.sum(axis=0))
-    constraints.append(LinearConstraint(total_row, -np.inf, b.sum() + float(budget)))
+    constraints.append(LinearConstraint(Q, np.asarray(lower, dtype=float),
+                                        np.asarray(upper, dtype=float)))
+    if total_max is not None:                              # e.g. the floor mode's excess budget
+        total_row = sparse.csr_matrix(Q.sum(axis=0))
+        constraints.append(LinearConstraint(total_row, -np.inf, float(total_max)))
 
     # no box is dropped: each keeps >= 1 non-empty bin
     k_r, k_c = [], []
@@ -270,14 +271,20 @@ def prepare(df, target_col, components, size=None, pct=None, max_bins=128):
 
 
 def search(prep, eps1=0.5, max_bins=128, time_limit=60, max_depth=None, prune=True,
-           verbose=False, record=None, count_boxes=True, score="sum", kl_floor=1e-4):
+           verbose=False, record=None, count_boxes=True, score="sum", kl_floor=1e-4,
+           quota="floor"):
     """Level-wise branch and bound.  Returns (best node or None, per-level stats).
     If `record` is a list, every feasible node created is appended to it.
     count_boxes=False scores without the gamma(#boxes) term.
     score="sum"     : gamma(#boxes) + sum_i gamma(#pred_i + 1) + KL, LB = the first two terms
     score="product" : sum_i gamma(#pred_i + 1) * KL, LB = sum_i gamma(#pred_i + 1) * kl_floor
                       (an assumed floor on KL: a descendant with KL < kl_floor could be
-                      pruned wrongly)."""
+                      pruned wrongly).
+    quota="floor"   : count_k >= b_k and sum_k (count_k - b_k) <= eps_d * M
+    quota="band"    : b_k(1 - eps_d) - eps_d*M/K <= count_k <= b_k(1 + eps_d) + eps_d*M/K
+                      (slack on both sides of every bin; K = number of target bins)."""
+    if quota not in ("floor", "band"):
+        raise ValueError(f"quota must be 'floor' or 'band', got {quota!r}")
     if score not in ("sum", "product"):
         raise ValueError(f"score must be 'sum' or 'product', got {score!r}")
     X, ybin, p, b = prep["X"], prep["ybin"], prep["p"], prep["b"]
@@ -287,7 +294,14 @@ def search(prep, eps1=0.5, max_bins=128, time_limit=60, max_depth=None, prune=Tr
     best, level, d, stats = None, [root], 1, []
     while level:
         eps = eps1 / 2 ** (d - 1)
-        budget = eps * prep["size"]                          # excess budget, in rows
+        budget = eps * prep["size"]                          # slack, in rows
+        if quota == "floor":
+            lower, upper, total_max = b, np.full(n_tbins, np.inf), b.sum() + budget
+        else:                                                # band: slack on both sides
+            pad = budget / n_tbins
+            lower = np.maximum(0, np.floor(b * (1 - eps) - pad))
+            upper = np.ceil(b * (1 + eps) + pad)
+            total_max = None
         t0 = time.perf_counter()
         children, solved, infeasible = [], 0, 0
         for node in level:
@@ -295,7 +309,8 @@ def search(prep, eps1=0.5, max_bins=128, time_limit=60, max_depth=None, prune=Tr
                 if col in node.path:
                     continue
                 solved += 1
-                out = expand(node.boxes, col, X, ybin, n_tbins, b, budget, max_bins, time_limit)
+                out = expand(node.boxes, col, X, ybin, n_tbins, lower, upper, total_max,
+                             max_bins, time_limit)
                 if out is None:
                     infeasible += 1
                     continue
