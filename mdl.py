@@ -270,10 +270,16 @@ def prepare(df, target_col, components, size=None, pct=None, max_bins=128):
 
 
 def search(prep, eps1=0.5, max_bins=128, time_limit=60, max_depth=None, prune=True,
-           verbose=False, record=None, count_boxes=True):
+           verbose=False, record=None, count_boxes=True, score="sum", kl_floor=1e-4):
     """Level-wise branch and bound.  Returns (best node or None, per-level stats).
     If `record` is a list, every feasible node created is appended to it.
-    count_boxes=False scores without the gamma(#boxes) term."""
+    count_boxes=False scores without the gamma(#boxes) term.
+    score="sum"     : gamma(#boxes) + sum_i gamma(#pred_i + 1) + KL, LB = the first two terms
+    score="product" : sum_i gamma(#pred_i + 1) * KL, LB = sum_i gamma(#pred_i + 1) * kl_floor
+                      (an assumed floor on KL: a descendant with KL < kl_floor could be
+                      pruned wrongly)."""
+    if score not in ("sum", "product"):
+        raise ValueError(f"score must be 'sum' or 'product', got {score!r}")
     X, ybin, p, b = prep["X"], prep["ybin"], prep["p"], prep["b"]
     n_tbins, n_cols = len(p), X.shape[1]
     root = Node(path=(), boxes=[Box(np.arange(len(X)))], eps=math.inf,
@@ -294,9 +300,14 @@ def search(prep, eps1=0.5, max_bins=128, time_limit=60, max_depth=None, prune=Tr
                     infeasible += 1
                     continue
                 boxes, _, optimal = out
-                lb = float(structure_cost(boxes, count_boxes))
                 kl = kl_bits(boxes, ybin, p)
-                child = Node(node.path + (col,), boxes, eps, lb, kl, lb + kl, optimal, node)
+                if score == "sum":
+                    lb = float(structure_cost(boxes, count_boxes))
+                    value = lb + kl
+                else:                                   # product
+                    preds = float(structure_cost(boxes, count_boxes=False))
+                    lb, value = preds * kl_floor, preds * kl
+                child = Node(node.path + (col,), boxes, eps, lb, kl, value, optimal, node)
                 children.append(child)
                 if record is not None:
                     record.append(child)

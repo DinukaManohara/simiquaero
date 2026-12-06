@@ -47,16 +47,17 @@ def make_planted(n_rows=4000, n_desc=8, n_boxes=1, width=0.3, gap=0.1,
 
 
 def run(n_rows, n_desc, n_boxes, seed, eps1, max_bins, time_limit, max_depth, loc, sd,
-        count_boxes=True):
+        count_boxes=True, score="sum", kl_floor=1e-4):
     df, planted, _ = make_planted(n_rows, n_desc, n_boxes, loc=loc, sd=sd, seed=seed)
     query = [("gaussian", {"loc": loc, "scale": sd}, 1.0)]
     prep = mdl.prepare(df, "y", query, size=int(planted.sum()), max_bins=max_bins)
     t0 = time.perf_counter()
     best, stats = mdl.search(prep, eps1=eps1, max_bins=max_bins, time_limit=time_limit,
-                             max_depth=max_depth, count_boxes=count_boxes)
+                             max_depth=max_depth, count_boxes=count_boxes, score=score,
+                             kl_floor=kl_floor)
     sec = time.perf_counter() - t0
     row = dict(n_rows=n_rows, n_desc=n_desc, planted_boxes=n_boxes, seed=seed, eps1=eps1,
-               count_boxes=count_boxes,
+               count_boxes=count_boxes, score_fn=score,
                planted_rows=int(planted.sum()), target_bins=len(prep["p"]),
                zero_quota_bins=int((prep["b"] == 0).sum()), search_sec=round(sec, 3),
                levels=len(stats), solved=sum(s["solved"] for s in stats),
@@ -90,13 +91,18 @@ def main():
     ap.add_argument("--sd", type=float, default=0.05)
     ap.add_argument("--no-box-cost", action="store_true",
                     help="score without the gamma(#boxes) term")
+    ap.add_argument("--score", choices=["sum", "product"], default="sum",
+                    help="sum: gamma(#boxes) + sum gamma(#pred+1) + KL; product: sum gamma(#pred+1) * KL")
+    ap.add_argument("--kl-floor", type=float, default=1e-4,
+                    help="assumed lower bound on KL for the product score's pruning bound")
     ap.add_argument("--out", default="mdl_synth.csv")
     args = ap.parse_args()
     for k in args.boxes:
         for seed in args.seeds:
             row, best, prep, _ = run(args.rows, args.desc, k, seed, args.eps1, args.max_bins,
                                      args.time_limit, args.max_depth, args.loc, args.sd,
-                                     count_boxes=not args.no_box_cost)
+                                     count_boxes=not args.no_box_cost, score=args.score,
+                                     kl_floor=args.kl_floor)
             append_csv(args.out, row)
             print(f"[mdl-synth] K={k} seed={seed}  found={row['found_boxes']} "
                   f"depth={row['depth']} score={row['score']} jaccard={row['jaccard']} "
