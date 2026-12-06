@@ -272,7 +272,7 @@ def prepare(df, target_col, components, size=None, pct=None, max_bins=128):
 
 def search(prep, eps1=0.5, max_bins=128, time_limit=60, max_depth=None, prune=True,
            verbose=False, record=None, count_boxes=True, score="sum", kl_floor=1e-4,
-           quota="floor"):
+           quota="floor", hold_short=False):
     """Level-wise branch and bound.  Returns (best node or None, per-level stats).
     If `record` is a list, every feasible node created is appended to it.
     count_boxes=False scores without the gamma(#boxes) term.
@@ -282,7 +282,11 @@ def search(prep, eps1=0.5, max_bins=128, time_limit=60, max_depth=None, prune=Tr
                       pruned wrongly).
     quota="floor"   : count_k >= b_k and sum_k (count_k - b_k) <= eps_d * M
     quota="band"    : b_k(1 - eps_d) - eps_d*M/K <= count_k <= b_k(1 + eps_d) + eps_d*M/K
-                      (slack on both sides of every bin; K = number of target bins)."""
+                      (slack on both sides of every bin; K = number of target bins).
+    hold_short=True : when expanding a node, a target bin whose current count is
+                      already below the level's lower bound gets that count as its
+                      lower bound (it may not fall further; it no longer makes the
+                      children infeasible)."""
     if quota not in ("floor", "band"):
         raise ValueError(f"quota must be 'floor' or 'band', got {quota!r}")
     if score not in ("sum", "product"):
@@ -305,11 +309,15 @@ def search(prep, eps1=0.5, max_bins=128, time_limit=60, max_depth=None, prune=Tr
         t0 = time.perf_counter()
         children, solved, infeasible = [], 0, 0
         for node in level:
+            node_lower = lower
+            if hold_short:
+                have = np.bincount(ybin[selected_rows(node.boxes)], minlength=n_tbins)
+                node_lower = np.minimum(lower, have)
             for col in range(n_cols):
                 if col in node.path:
                     continue
                 solved += 1
-                out = expand(node.boxes, col, X, ybin, n_tbins, lower, upper, total_max,
+                out = expand(node.boxes, col, X, ybin, n_tbins, node_lower, upper, total_max,
                              max_bins, time_limit)
                 if out is None:
                     infeasible += 1
