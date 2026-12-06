@@ -2,7 +2,7 @@
 
 Runs a small search with loose quotas (so the tree has several feasible levels)
 and checks, on every node:
-  - the L1 budget of its level is met,
+  - every quota floor and the excess budget of its level are met,
   - its boxes are disjoint, non-empty, and their bounds select exactly their rows,
   - no box was dropped: every parent box contains >= 1 child box,
   - #boxes and the lower bound never decrease along a path; score >= LB,
@@ -34,7 +34,8 @@ def small_problem(seed=0, n=600, n_desc=4):
 def check_node(node, prep):
     X, ybin, b = prep["X"], prep["ybin"], prep["b"]
     counts = np.bincount(ybin[mdl.selected_rows(node.boxes)], minlength=len(b))
-    assert np.abs(counts - b).sum() <= node.eps * prep["size"] + 1e-6, "L1 budget violated"
+    assert np.all(counts >= b), "a quota floor is violated"
+    assert (counts - b).sum() <= node.eps * prep["size"] + 1e-6, "excess budget violated"
 
     seen = set()
     for bx in node.boxes:

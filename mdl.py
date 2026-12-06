@@ -18,15 +18,17 @@ column: inside every box (island) the column is discretised with the
 Freedman-Diaconis rule over that box's rows, and a binary integer program picks
 bins to minimise the total number of islands, subject to
 
-    sum_k | count_k - b_k |  <=  eps_d * M      (one L1 budget over the target bins)
-    every box keeps >= 1 non-empty bin          (no box is dropped)
+    count_k >= b_k                       for every target bin k   (quota as a floor)
+    sum_k (count_k - b_k)  <=  eps_d * M                           (budget on the excess)
+    every box keeps >= 1 non-empty bin                             (no box is dropped)
 
-where count_k is the number of selected rows in target bin k.  The budget is a
-TVD-style bound (TVD ~ L1 / 2M), so bins with a zero quota may still hold rows
-while eps is loose.  Each run of chosen bins becomes a child box (the parent's
-bounds plus an interval on the column).  eps halves at every level,
-eps_d = eps1 / 2^(d-1); the level at which the budget drops below one row
-(exact counts) is the last one.
+where count_k is the number of selected rows in target bin k.  "Over-cover, then
+trim": refinement can only remove rows, so a bin short of its quota could never
+be repaired; the floors rule that out, and each level trims the excess as eps
+halves.  Zero-quota bins have no floor; their rows count as excess.  Each run of
+chosen bins becomes a child box (the parent's bounds plus an interval on the
+column).  eps_d = eps1 / 2^(d-1); the level at which the budget drops below one
+row (exact counts) is the last one.
 
 Levels are processed breadth-first: every node of a level is solved and scored
 (updating the best score), then nodes whose lower bound
@@ -147,9 +149,9 @@ def kl_bits(boxes, ybin, p):
 # ----------------------------------------------------------------------------
 def expand(boxes, col, X, ybin, n_tbins, b, budget, max_bins=128, time_limit=None):
     """Refine every box on column `col`.  Per box, FD-bin its rows on the column;
-    choose bins (x) to minimise the total number of islands subject to the L1
-    budget  sum_k |count_k - b_k| <= budget  over the target bins and to every
-    box keeping at least one non-empty bin.
+    choose bins (x) to minimise the total number of islands subject to
+    count_k >= b_k for every target bin, sum_k (count_k - b_k) <= budget, and
+    every box keeping at least one non-empty bin.
 
     Returns (child boxes, n_islands, optimal) or None if infeasible / no solution."""
     blocks, nx = [], 0
@@ -163,11 +165,10 @@ def expand(boxes, col, X, ybin, n_tbins, b, budget, max_bins=128, time_limit=Non
         blocks.append((bx, edges, bins, C, nx))
         nx += m
     nw = sum(len(blk[1]) - 2 for blk in blocks)            # m - 1 links per box
-    so = nx + nw                                           # s_k >= |count_k - b_k|
-    nv = so + n_tbins
+    nv = nx + nw
 
     # objective: sum x - sum w = number of islands (w_i = x_i * x_{i+1} within a box)
-    cost = np.concatenate([np.ones(nx), -np.ones(nw), np.zeros(n_tbins)])
+    cost = np.concatenate([np.ones(nx), -np.ones(nw)])
 
     # w <= x_i and w <= x_{i+1} (w is maximised, so this makes w = x_i * x_{i+1})
     r_idx, c_idx, vals, r, w_off = [], [], [], 0, nx
@@ -185,21 +186,18 @@ def expand(boxes, col, X, ybin, n_tbins, b, budget, max_bins=128, time_limit=Non
         A = sparse.csr_matrix((vals, (r_idx, c_idx)), shape=(r, nv))
         constraints.append(LinearConstraint(A, -np.inf, 0.0))
 
-    # L1 budget:  count - s <= b,  -count - s <= -b,  sum s <= budget
+    # floors per target bin: count_k >= b_k
     q_r, q_c, q_v = [], [], []
     for bx, edges, bins, C, xo in blocks:
         ii, kk = np.nonzero(C)
         q_r.append(kk); q_c.append(xo + ii); q_v.append(C[ii, kk])
     Q = sparse.csr_matrix((np.concatenate(q_v).astype(float),
                            (np.concatenate(q_r), np.concatenate(q_c))), shape=(n_tbins, nv))
-    S = sparse.csr_matrix((np.ones(n_tbins), (np.arange(n_tbins), so + np.arange(n_tbins))),
-                          shape=(n_tbins, nv))
     b = np.asarray(b, dtype=float)
-    constraints.append(LinearConstraint(Q - S, -np.inf, b))
-    constraints.append(LinearConstraint(-Q - S, -np.inf, -b))
-    total = sparse.csr_matrix((np.ones(n_tbins), (np.zeros(n_tbins, dtype=int),
-                                                  so + np.arange(n_tbins))), shape=(1, nv))
-    constraints.append(LinearConstraint(total, -np.inf, float(budget)))
+    constraints.append(LinearConstraint(Q, b, np.inf))
+    # budget on the excess: with the floors, sum_k (count_k - b_k) = total - sum b
+    total_row = sparse.csr_matrix(Q.sum(axis=0))
+    constraints.append(LinearConstraint(total_row, -np.inf, b.sum() + float(budget)))
 
     # no box is dropped: each keeps >= 1 non-empty bin
     k_r, k_c = [], []
@@ -210,11 +208,10 @@ def expand(boxes, col, X, ybin, n_tbins, b, budget, max_bins=128, time_limit=Non
                            (np.concatenate(k_r), np.concatenate(k_c))), shape=(len(blocks), nv))
     constraints.append(LinearConstraint(K, 1.0, np.inf))
 
-    integrality = np.concatenate([np.ones(nx), np.zeros(nw), np.zeros(n_tbins)])
-    ub = np.concatenate([np.ones(nx + nw), np.full(n_tbins, np.inf)])
+    integrality = np.concatenate([np.ones(nx), np.zeros(nw)])
     options = {"time_limit": time_limit} if time_limit else {}
     res = milp(cost, constraints=constraints, integrality=integrality,
-               bounds=Bounds(np.zeros(nv), ub), options=options)
+               bounds=Bounds(0, 1), options=options)
     if res.x is None:
         return None
     x = res.x[:nx] > 0.5
@@ -281,7 +278,7 @@ def search(prep, eps1=0.5, max_bins=128, time_limit=60, max_depth=None, prune=Tr
     best, level, d, stats = None, [root], 1, []
     while level:
         eps = eps1 / 2 ** (d - 1)
-        budget = eps * prep["size"]                          # L1 budget, in rows
+        budget = eps * prep["size"]                          # excess budget, in rows
         t0 = time.perf_counter()
         children, solved, infeasible = [], 0, 0
         for node in level:
