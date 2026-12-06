@@ -25,13 +25,18 @@ from bench_common import append_csv, dist_metrics
 
 
 def make_planted(n_rows=4000, n_desc=8, n_boxes=1, width=0.3, gap=0.1,
-                 loc=0.5, sd=0.05, seed=0):
-    """Returns (df with columns x0.. and y, planted row mask, planted boxes)."""
+                 loc=0.5, sd=0.05, seed=0, locs=None):
+    """Returns (df with columns x0.. and y, planted row mask, planted boxes,
+    planted rows per box).  locs: one peak per box (e.g. [0.3, 0.7] for a
+    dual-peak planting); default: every box uses loc."""
+    locs = [loc] * n_boxes if locs is None else list(locs)
+    if len(locs) != n_boxes:
+        raise ValueError(f"locs needs {n_boxes} values, got {len(locs)}")
     rng = np.random.default_rng(seed)
     X = rng.random((n_rows, n_desc))
     y = rng.random(n_rows)
     slot_col = int(rng.integers(n_desc))
-    planted, boxes = np.zeros(n_rows, dtype=bool), []
+    planted, boxes, per_box = np.zeros(n_rows, dtype=bool), [], []
     for k in range(n_boxes):
         s_lo, s_hi = (k + gap) / n_boxes, (k + 1 - gap) / n_boxes
         other = int(rng.choice([c for c in range(n_desc) if c != slot_col]))
@@ -40,16 +45,21 @@ def make_planted(n_rows=4000, n_desc=8, n_boxes=1, width=0.3, gap=0.1,
                   & (X[:, other] >= o_lo) & (X[:, other] < o_lo + width))
         planted |= inside
         boxes.append({slot_col: (s_lo, s_hi), other: (o_lo, o_lo + width)})
-    y[planted] = rng.normal(loc, sd, planted.sum())
+        per_box.append(inside)
+    for inside, mu in zip(per_box, locs):                 # boxes are disjoint
+        y[inside] = rng.normal(mu, sd, inside.sum())
     df = pd.DataFrame(X, columns=[f"x{j}" for j in range(n_desc)])
     df["y"] = y
-    return df, planted, boxes
+    return df, planted, boxes, [int(m.sum()) for m in per_box]
 
 
 def run(n_rows, n_desc, n_boxes, seed, eps1, max_bins, time_limit, max_depth, loc, sd,
-        count_boxes=True, score="sum", kl_floor=1e-4):
-    df, planted, _ = make_planted(n_rows, n_desc, n_boxes, loc=loc, sd=sd, seed=seed)
-    query = [("gaussian", {"loc": loc, "scale": sd}, 1.0)]
+        count_boxes=True, score="sum", kl_floor=1e-4, locs=None):
+    df, planted, _, counts = make_planted(n_rows, n_desc, n_boxes, loc=loc, sd=sd,
+                                          seed=seed, locs=locs)
+    locs = [loc] * n_boxes if locs is None else list(locs)
+    # the query is the planted distribution: the per-box peaks, weighted by row counts
+    query = [("gaussian", {"loc": mu, "scale": sd}, float(c)) for mu, c in zip(locs, counts)]
     prep = mdl.prepare(df, "y", query, size=int(planted.sum()), max_bins=max_bins)
     t0 = time.perf_counter()
     best, stats = mdl.search(prep, eps1=eps1, max_bins=max_bins, time_limit=time_limit,
@@ -58,6 +68,7 @@ def run(n_rows, n_desc, n_boxes, seed, eps1, max_bins, time_limit, max_depth, lo
     sec = time.perf_counter() - t0
     row = dict(n_rows=n_rows, n_desc=n_desc, planted_boxes=n_boxes, seed=seed, eps1=eps1,
                count_boxes=count_boxes, score_fn=score,
+               locs=" ".join(f"{m:g}" for m in locs),
                planted_rows=int(planted.sum()), target_bins=len(prep["p"]),
                zero_quota_bins=int((prep["b"] == 0).sum()), search_sec=round(sec, 3),
                levels=len(stats), solved=sum(s["solved"] for s in stats),
@@ -95,6 +106,8 @@ def main():
                     help="sum: gamma(#boxes) + sum gamma(#pred+1) + KL; product: sum gamma(#pred+1) * KL")
     ap.add_argument("--kl-floor", type=float, default=1e-4,
                     help="assumed lower bound on KL for the product score's pruning bound")
+    ap.add_argument("--locs", type=float, nargs="+", default=None,
+                    help="one target peak per planted box (only for runs whose K matches)")
     ap.add_argument("--out", default="mdl_synth.csv")
     args = ap.parse_args()
     for k in args.boxes:
@@ -102,7 +115,8 @@ def main():
             row, best, prep, _ = run(args.rows, args.desc, k, seed, args.eps1, args.max_bins,
                                      args.time_limit, args.max_depth, args.loc, args.sd,
                                      count_boxes=not args.no_box_cost, score=args.score,
-                                     kl_floor=args.kl_floor)
+                                     kl_floor=args.kl_floor,
+                                     locs=args.locs if args.locs and len(args.locs) == k else None)
             append_csv(args.out, row)
             print(f"[mdl-synth] K={k} seed={seed}  found={row['found_boxes']} "
                   f"depth={row['depth']} score={row['score']} jaccard={row['jaccard']} "
