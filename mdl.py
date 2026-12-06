@@ -18,12 +18,15 @@ column: inside every box (island) the column is discretised with the
 Freedman-Diaconis rule over that box's rows, and a binary integer program picks
 bins to minimise the total number of islands, subject to
 
-    b_k <= sum_{boxes, bins} count_k(bin) * x  <= floor(b_k * (1 + eps_d))   (every target bin k)
-    every box keeps >= 1 non-empty bin                                      (no box is dropped)
+    sum_k | count_k - b_k |  <=  eps_d * M      (one L1 budget over the target bins)
+    every box keeps >= 1 non-empty bin          (no box is dropped)
 
-Each run of chosen bins becomes a child box (the parent's bounds plus an
-interval on the column).  eps halves at every level, eps_d = eps1 / 2^(d-1); the
-level at which every cap equals b_k is the last one.
+where count_k is the number of selected rows in target bin k.  The budget is a
+TVD-style bound (TVD ~ L1 / 2M), so bins with a zero quota may still hold rows
+while eps is loose.  Each run of chosen bins becomes a child box (the parent's
+bounds plus an interval on the column).  eps halves at every level,
+eps_d = eps1 / 2^(d-1); the level at which the budget drops below one row
+(exact counts) is the last one.
 
 Levels are processed breadth-first: every node of a level is solved and scored
 (updating the best score), then nodes whose lower bound
@@ -142,11 +145,11 @@ def kl_bits(boxes, ybin, p):
 # ----------------------------------------------------------------------------
 # The expansion BIP
 # ----------------------------------------------------------------------------
-def expand(boxes, col, X, ybin, n_tbins, lower, upper, max_bins=128, time_limit=None):
+def expand(boxes, col, X, ybin, n_tbins, b, budget, max_bins=128, time_limit=None):
     """Refine every box on column `col`.  Per box, FD-bin its rows on the column;
-    choose bins (x) to minimise the total number of islands subject to the
-    target-bin quotas  lower_k <= selected count_k <= upper_k  and to every box
-    keeping at least one non-empty bin.
+    choose bins (x) to minimise the total number of islands subject to the L1
+    budget  sum_k |count_k - b_k| <= budget  over the target bins and to every
+    box keeping at least one non-empty bin.
 
     Returns (child boxes, n_islands, optimal) or None if infeasible / no solution."""
     blocks, nx = [], 0
@@ -160,10 +163,11 @@ def expand(boxes, col, X, ybin, n_tbins, lower, upper, max_bins=128, time_limit=
         blocks.append((bx, edges, bins, C, nx))
         nx += m
     nw = sum(len(blk[1]) - 2 for blk in blocks)            # m - 1 links per box
-    nv = nx + nw
+    so = nx + nw                                           # s_k >= |count_k - b_k|
+    nv = so + n_tbins
 
     # objective: sum x - sum w = number of islands (w_i = x_i * x_{i+1} within a box)
-    cost = np.concatenate([np.ones(nx), -np.ones(nw)])
+    cost = np.concatenate([np.ones(nx), -np.ones(nw), np.zeros(n_tbins)])
 
     # w <= x_i and w <= x_{i+1} (w is maximised, so this makes w = x_i * x_{i+1})
     r_idx, c_idx, vals, r, w_off = [], [], [], 0, nx
@@ -181,14 +185,21 @@ def expand(boxes, col, X, ybin, n_tbins, lower, upper, max_bins=128, time_limit=
         A = sparse.csr_matrix((vals, (r_idx, c_idx)), shape=(r, nv))
         constraints.append(LinearConstraint(A, -np.inf, 0.0))
 
-    # quotas per target bin
+    # L1 budget:  count - s <= b,  -count - s <= -b,  sum s <= budget
     q_r, q_c, q_v = [], [], []
     for bx, edges, bins, C, xo in blocks:
         ii, kk = np.nonzero(C)
         q_r.append(kk); q_c.append(xo + ii); q_v.append(C[ii, kk])
     Q = sparse.csr_matrix((np.concatenate(q_v).astype(float),
                            (np.concatenate(q_r), np.concatenate(q_c))), shape=(n_tbins, nv))
-    constraints.append(LinearConstraint(Q, lower, upper))
+    S = sparse.csr_matrix((np.ones(n_tbins), (np.arange(n_tbins), so + np.arange(n_tbins))),
+                          shape=(n_tbins, nv))
+    b = np.asarray(b, dtype=float)
+    constraints.append(LinearConstraint(Q - S, -np.inf, b))
+    constraints.append(LinearConstraint(-Q - S, -np.inf, -b))
+    total = sparse.csr_matrix((np.ones(n_tbins), (np.zeros(n_tbins, dtype=int),
+                                                  so + np.arange(n_tbins))), shape=(1, nv))
+    constraints.append(LinearConstraint(total, -np.inf, float(budget)))
 
     # no box is dropped: each keeps >= 1 non-empty bin
     k_r, k_c = [], []
@@ -199,10 +210,11 @@ def expand(boxes, col, X, ybin, n_tbins, lower, upper, max_bins=128, time_limit=
                            (np.concatenate(k_r), np.concatenate(k_c))), shape=(len(blocks), nv))
     constraints.append(LinearConstraint(K, 1.0, np.inf))
 
-    integrality = np.concatenate([np.ones(nx), np.zeros(nw)])
+    integrality = np.concatenate([np.ones(nx), np.zeros(nw), np.zeros(n_tbins)])
+    ub = np.concatenate([np.ones(nx + nw), np.full(n_tbins, np.inf)])
     options = {"time_limit": time_limit} if time_limit else {}
     res = milp(cost, constraints=constraints, integrality=integrality,
-               bounds=Bounds(0, 1), options=options)
+               bounds=Bounds(np.zeros(nv), ub), options=options)
     if res.x is None:
         return None
     x = res.x[:nx] > 0.5
@@ -269,7 +281,7 @@ def search(prep, eps1=0.5, max_bins=128, time_limit=60, max_depth=None, prune=Tr
     best, level, d, stats = None, [root], 1, []
     while level:
         eps = eps1 / 2 ** (d - 1)
-        upper = np.floor(b * (1 + eps)).astype(int)
+        budget = eps * prep["size"]                          # L1 budget, in rows
         t0 = time.perf_counter()
         children, solved, infeasible = [], 0, 0
         for node in level:
@@ -277,7 +289,7 @@ def search(prep, eps1=0.5, max_bins=128, time_limit=60, max_depth=None, prune=Tr
                 if col in node.path:
                     continue
                 solved += 1
-                out = expand(node.boxes, col, X, ybin, n_tbins, b, upper, max_bins, time_limit)
+                out = expand(node.boxes, col, X, ybin, n_tbins, b, budget, max_bins, time_limit)
                 if out is None:
                     infeasible += 1
                     continue
@@ -295,8 +307,8 @@ def search(prep, eps1=0.5, max_bins=128, time_limit=60, max_depth=None, prune=Tr
             survivors = [c for c in expandable if c.lb <= best.score]
         else:
             survivors = expandable
-        last = bool((upper == b).all()) or (max_depth is not None and d >= max_depth)
-        stats.append(dict(level=d, eps=eps, expanded=len(level), solved=solved,
+        last = budget < 1 or (max_depth is not None and d >= max_depth)   # < 1 row: exact
+        stats.append(dict(level=d, eps=eps, budget=round(budget, 2), expanded=len(level), solved=solved,
                           feasible=len(children), infeasible=infeasible,
                           pruned=len(expandable) - len(survivors),
                           best_score=None if best is None else round(best.score, 4),

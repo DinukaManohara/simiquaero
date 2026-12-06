@@ -2,7 +2,7 @@
 
 Runs a small search with loose quotas (so the tree has several feasible levels)
 and checks, on every node:
-  - the quotas of its level are met,
+  - the L1 budget of its level is met,
   - its boxes are disjoint, non-empty, and their bounds select exactly their rows,
   - no box was dropped: every parent box contains >= 1 child box,
   - #boxes and the lower bound never decrease along a path; score >= LB,
@@ -33,9 +33,8 @@ def small_problem(seed=0, n=600, n_desc=4):
 
 def check_node(node, prep):
     X, ybin, b = prep["X"], prep["ybin"], prep["b"]
-    upper = np.floor(b * (1 + node.eps)).astype(int)
     counts = np.bincount(ybin[mdl.selected_rows(node.boxes)], minlength=len(b))
-    assert np.all(counts >= b) and np.all(counts <= upper), "quotas violated"
+    assert np.abs(counts - b).sum() <= node.eps * prep["size"] + 1e-6, "L1 budget violated"
 
     seen = set()
     for bx in node.boxes:
@@ -71,11 +70,13 @@ def test_gamma():
 
 def test_invariants():
     prep = small_problem()
-    nodes = []
-    # eps1 = 6: about the tightest start at which level 1 is feasible here (see the
-    # note on per-bin quotas in the module); the BIPs still have to trim and split
-    best, stats = mdl.search(prep, eps1=6.0, max_bins=12, max_depth=3, record=nodes)
-    assert best is not None and len(nodes) >= 5, (len(nodes), stats)
+    nodes, stats = [], []
+    # two starts: eps1 = 0.5 produces multi-box nodes, eps1 = 2 lets later levels
+    # refine (add bounds); together they exercise every invariant
+    for eps1 in (0.5, 2.0):
+        best, st = mdl.search(prep, eps1=eps1, max_bins=12, max_depth=3, record=nodes)
+        assert best is not None, st
+        stats += st
     assert max(n.depth for n in nodes) >= 2, "need at least two levels to test refinement"
     deep = [n for n in nodes if n.depth >= 2]
     assert any(n.lb > n.parent.lb for n in deep), "no refinement ever added bounds"
@@ -87,8 +88,8 @@ def test_invariants():
 
 def test_pruning_is_exact():
     prep = small_problem(seed=1)
-    b1, s1 = mdl.search(prep, eps1=6.0, max_bins=12, max_depth=3, prune=True)
-    b2, s2 = mdl.search(prep, eps1=6.0, max_bins=12, max_depth=3, prune=False)
+    b1, s1 = mdl.search(prep, eps1=2.0, max_bins=12, max_depth=3, prune=True)
+    b2, s2 = mdl.search(prep, eps1=2.0, max_bins=12, max_depth=3, prune=False)
     assert math.isclose(b1.score, b2.score), (b1.score, b2.score)
     return sum(s["pruned"] for s in s1), sum(s["solved"] for s in s1), sum(s["solved"] for s in s2)
 
