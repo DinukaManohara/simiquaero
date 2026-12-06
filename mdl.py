@@ -124,10 +124,12 @@ class Node:
         return len(self.path)
 
 
-def structure_cost(boxes):
+def structure_cost(boxes, count_boxes=True):
     """gamma(#boxes) + sum_i gamma(#pred_i + 1): the score's structural part and
-    the lower bound for the node and all its descendants."""
-    return gamma_len(len(boxes)) + sum(gamma_len(bx.n_preds() + 1) for bx in boxes)
+    the lower bound for the node and all its descendants.  count_boxes=False
+    drops the gamma(#boxes) term (both parts stay non-decreasing along a path)."""
+    preds = sum(gamma_len(bx.n_preds() + 1) for bx in boxes)
+    return (gamma_len(len(boxes)) if count_boxes else 0) + preds
 
 
 def selected_rows(boxes):
@@ -268,9 +270,10 @@ def prepare(df, target_col, components, size=None, pct=None, max_bins=128):
 
 
 def search(prep, eps1=0.5, max_bins=128, time_limit=60, max_depth=None, prune=True,
-           verbose=False, record=None):
+           verbose=False, record=None, count_boxes=True):
     """Level-wise branch and bound.  Returns (best node or None, per-level stats).
-    If `record` is a list, every feasible node created is appended to it."""
+    If `record` is a list, every feasible node created is appended to it.
+    count_boxes=False scores without the gamma(#boxes) term."""
     X, ybin, p, b = prep["X"], prep["ybin"], prep["p"], prep["b"]
     n_tbins, n_cols = len(p), X.shape[1]
     root = Node(path=(), boxes=[Box(np.arange(len(X)))], eps=math.inf,
@@ -291,7 +294,7 @@ def search(prep, eps1=0.5, max_bins=128, time_limit=60, max_depth=None, prune=Tr
                     infeasible += 1
                     continue
                 boxes, _, optimal = out
-                lb = float(structure_cost(boxes))
+                lb = float(structure_cost(boxes, count_boxes))
                 kl = kl_bits(boxes, ybin, p)
                 child = Node(node.path + (col,), boxes, eps, lb, kl, lb + kl, optimal, node)
                 children.append(child)
@@ -339,8 +342,8 @@ def rule_str(node, columns, prec=4):
     return "\n  OR ".join(terms)
 
 
-def score_parts(node):
-    """The three parts of the score."""
-    return dict(boxes_bits=gamma_len(len(node.boxes)),
+def score_parts(node, count_boxes=True):
+    """The parts of the score."""
+    return dict(boxes_bits=gamma_len(len(node.boxes)) if count_boxes else 0,
                 preds_bits=sum(gamma_len(bx.n_preds() + 1) for bx in node.boxes),
                 kl_bits=node.kl, score=node.score)
