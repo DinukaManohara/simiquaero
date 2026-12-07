@@ -55,7 +55,7 @@ def make_planted(n_rows=4000, n_desc=8, n_boxes=1, width=0.3, gap=0.1,
 
 def run(n_rows, n_desc, n_boxes, seed, eps1, max_bins, time_limit, max_depth, loc, sd,
         count_boxes=True, score="sum", kl_floor=1e-4, locs=None, quota="floor",
-        hold_short=False):
+        hold_short=False, free_short=False):
     df, planted, _, counts = make_planted(n_rows, n_desc, n_boxes, loc=loc, sd=sd,
                                           seed=seed, locs=locs)
     locs = [loc] * n_boxes if locs is None else list(locs)
@@ -65,10 +65,12 @@ def run(n_rows, n_desc, n_boxes, seed, eps1, max_bins, time_limit, max_depth, lo
     t0 = time.perf_counter()
     best, stats = mdl.search(prep, eps1=eps1, max_bins=max_bins, time_limit=time_limit,
                              max_depth=max_depth, count_boxes=count_boxes, score=score,
-                             kl_floor=kl_floor, quota=quota, hold_short=hold_short)
+                             kl_floor=kl_floor, quota=quota, hold_short=hold_short,
+                             free_short=free_short)
     sec = time.perf_counter() - t0
     row = dict(n_rows=n_rows, n_desc=n_desc, planted_boxes=n_boxes, seed=seed, eps1=eps1,
                count_boxes=count_boxes, score_fn=score, quota=quota, hold_short=hold_short,
+               free_short=free_short,
                locs=" ".join(f"{m:g}" for m in locs),
                planted_rows=int(planted.sum()), target_bins=len(prep["p"]),
                zero_quota_bins=int((prep["b"] == 0).sum()), search_sec=round(sec, 3),
@@ -113,6 +115,8 @@ def main():
                     help="floor: count >= b, excess <= eps*M; band: slack on both sides of each bin")
     ap.add_argument("--hold-short", action="store_true",
                     help="bins already below the lower bound keep their current count as the bound")
+    ap.add_argument("--free-short", action="store_true",
+                    help="bins already below the lower bound get no lower bound at all")
     ap.add_argument("--out", default="mdl_synth.csv")
     args = ap.parse_args()
     for k in args.boxes:
@@ -122,7 +126,8 @@ def main():
                                      count_boxes=not args.no_box_cost, score=args.score,
                                      kl_floor=args.kl_floor,
                                      locs=args.locs if args.locs and len(args.locs) == k else None,
-                                     quota=args.quota, hold_short=args.hold_short)
+                                     quota=args.quota, hold_short=args.hold_short,
+                                     free_short=args.free_short)
             append_csv(args.out, row)
             print(f"[mdl-synth] K={k} seed={seed}  found={row['found_boxes']} "
                   f"depth={row['depth']} score={row['score']} jaccard={row['jaccard']} "

@@ -31,7 +31,7 @@ def small_problem(seed=0, n=600, n_desc=4):
     return mdl.prepare(df, "y", query, pct=0.3, max_bins=12)
 
 
-def check_node(node, prep, quota="floor", hold_short=False):
+def check_node(node, prep, quota="floor", hold_short=False, free_short=False):
     X, ybin, b = prep["X"], prep["ybin"], prep["b"]
     counts = np.bincount(ybin[mdl.selected_rows(node.boxes)], minlength=len(b))
     budget = node.eps * prep["size"]
@@ -41,9 +41,10 @@ def check_node(node, prep, quota="floor", hold_short=False):
     else:
         pad = budget / len(b)
         lower = np.maximum(0, np.floor(b * (1 - node.eps) - pad))
-        if hold_short and node.parent is not None:          # short bins held at the parent's count
+        if (hold_short or free_short) and node.parent is not None:
             have = np.bincount(ybin[mdl.selected_rows(node.parent.boxes)], minlength=len(b))
-            lower = np.minimum(lower, have)
+            short = have < lower                            # held at the parent's count, or freed
+            lower = np.where(short, have if hold_short else 0, lower)
         assert np.all(counts >= lower), "band lower side violated"
         assert np.all(counts <= np.ceil(b * (1 + node.eps) + pad)), "band upper side violated"
 
@@ -118,6 +119,17 @@ def test_hold_short_invariants():
     return len(nodes), max(n.depth for n in nodes)
 
 
+def test_free_short_invariants():
+    prep = small_problem()
+    nodes = []
+    best, stats = mdl.search(prep, eps1=1.0, max_bins=12, max_depth=4, record=nodes,
+                             quota="band", free_short=True)
+    assert best is not None and nodes, stats
+    for node in nodes:
+        check_node(node, prep, quota="band", free_short=True)
+    return len(nodes), max(n.depth for n in nodes)
+
+
 def test_pruning_is_exact():
     prep = small_problem(seed=1)
     b1, s1 = mdl.search(prep, eps1=2.0, max_bins=12, max_depth=3, prune=True)
@@ -136,6 +148,8 @@ if __name__ == "__main__":
     print(f"band quotas: invariants hold on all {nb} nodes (depth up to {db})")
     nh, dh = test_hold_short_invariants()
     print(f"band + hold_short: invariants hold on all {nh} nodes (depth up to {dh})")
+    nf, df_ = test_free_short_invariants()
+    print(f"band + free_short: invariants hold on all {nf} nodes (depth up to {df_})")
     pruned, solved_p, solved_np = test_pruning_is_exact()
     print(f"pruning does not change the best score ({pruned} nodes pruned; "
           f"{solved_p} BIPs solved vs {solved_np} without pruning)")

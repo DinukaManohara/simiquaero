@@ -272,7 +272,7 @@ def prepare(df, target_col, components, size=None, pct=None, max_bins=128):
 
 def search(prep, eps1=0.5, max_bins=128, time_limit=60, max_depth=None, prune=True,
            verbose=False, record=None, count_boxes=True, score="sum", kl_floor=1e-4,
-           quota="floor", hold_short=False):
+           quota="floor", hold_short=False, free_short=False):
     """Level-wise branch and bound.  Returns (best node or None, per-level stats).
     If `record` is a list, every feasible node created is appended to it.
     count_boxes=False scores without the gamma(#boxes) term.
@@ -286,7 +286,11 @@ def search(prep, eps1=0.5, max_bins=128, time_limit=60, max_depth=None, prune=Tr
     hold_short=True : when expanding a node, a target bin whose current count is
                       already below the level's lower bound gets that count as its
                       lower bound (it may not fall further; it no longer makes the
-                      children infeasible)."""
+                      children infeasible).
+    free_short=True : such bins get no lower bound at all (unconstrained); the KL
+                      term in the score is left to penalise them."""
+    if hold_short and free_short:
+        raise ValueError("choose hold_short or free_short, not both")
     if quota not in ("floor", "band"):
         raise ValueError(f"quota must be 'floor' or 'band', got {quota!r}")
     if score not in ("sum", "product"):
@@ -310,9 +314,10 @@ def search(prep, eps1=0.5, max_bins=128, time_limit=60, max_depth=None, prune=Tr
         children, solved, infeasible = [], 0, 0
         for node in level:
             node_lower = lower
-            if hold_short:
+            if hold_short or free_short:
                 have = np.bincount(ybin[selected_rows(node.boxes)], minlength=n_tbins)
-                node_lower = np.minimum(lower, have)
+                short = have < lower
+                node_lower = np.where(short, have if hold_short else 0, lower)
             for col in range(n_cols):
                 if col in node.path:
                     continue
