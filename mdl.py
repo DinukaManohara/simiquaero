@@ -272,7 +272,7 @@ def prepare(df, target_col, components, size=None, pct=None, max_bins=128):
 
 def search(prep, eps1=0.5, max_bins=128, time_limit=60, max_depth=None, prune=True,
            verbose=False, record=None, count_boxes=True, score="sum", kl_floor=1e-4,
-           quota="floor", hold_short=False, free_short=False):
+           quota="floor", hold_short=False, free_short=False, short_slack=False):
     """Level-wise branch and bound.  Returns (best node or None, per-level stats).
     If `record` is a list, every feasible node created is appended to it.
     count_boxes=False scores without the gamma(#boxes) term.
@@ -288,9 +288,12 @@ def search(prep, eps1=0.5, max_bins=128, time_limit=60, max_depth=None, prune=Tr
                       lower bound (it may not fall further; it no longer makes the
                       children infeasible).
     free_short=True : such bins get no lower bound at all (unconstrained); the KL
-                      term in the score is left to penalise them."""
-    if hold_short and free_short:
-        raise ValueError("choose hold_short or free_short, not both")
+                      term in the score is left to penalise them.
+    short_slack=True: such bins get the lower bound floor(current * (1 - eps_d)):
+                      they may lose at most a fraction eps_d of their rows, which
+                      tightens as eps halves."""
+    if hold_short + free_short + short_slack > 1:
+        raise ValueError("choose one of hold_short, free_short, short_slack")
     if quota not in ("floor", "band"):
         raise ValueError(f"quota must be 'floor' or 'band', got {quota!r}")
     if score not in ("sum", "product"):
@@ -314,10 +317,16 @@ def search(prep, eps1=0.5, max_bins=128, time_limit=60, max_depth=None, prune=Tr
         children, solved, infeasible = [], 0, 0
         for node in level:
             node_lower = lower
-            if hold_short or free_short:
+            if hold_short or free_short or short_slack:
                 have = np.bincount(ybin[selected_rows(node.boxes)], minlength=n_tbins)
                 short = have < lower
-                node_lower = np.where(short, have if hold_short else 0, lower)
+                if hold_short:
+                    held = have
+                elif free_short:
+                    held = np.zeros(n_tbins)
+                else:
+                    held = np.floor(have * (1 - eps))
+                node_lower = np.where(short, held, lower)
             for col in range(n_cols):
                 if col in node.path:
                     continue
