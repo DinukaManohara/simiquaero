@@ -112,7 +112,7 @@ def main():
                     help="assumed lower bound on KL for the product score's pruning bound")
     ap.add_argument("--locs", type=float, nargs="+", default=None,
                     help="one target peak per planted box (only for runs whose K matches)")
-    ap.add_argument("--quota", choices=["floor", "band"], default="floor",
+    ap.add_argument("--quota", choices=["floor", "band", "upper"], default="floor",
                     help="floor: count >= b, excess <= eps*M; band: slack on both sides of each bin")
     ap.add_argument("--hold-short", action="store_true",
                     help="bins already below the lower bound keep their current count as the bound")

@@ -282,6 +282,8 @@ def search(prep, eps1=0.5, max_bins=128, time_limit=60, max_depth=None, prune=Tr
                       (an assumed floor on KL: a descendant with KL < kl_floor could be
                       pruned wrongly).
     quota="floor"   : count_k >= b_k and sum_k (count_k - b_k) <= eps_d * M
+    quota="upper"   : the band's upper side only, count_k <= b_k(1 + eps_d) + eps_d*M/K
+                      (no lower side; the KL in the score judges the fit)
     quota="band"    : b_k(1 - eps_d) - eps_d*M/K <= count_k <= b_k(1 + eps_d) + eps_d*M/K
                       (slack on both sides of every bin; K = number of target bins).
     lower_cap       : band only - the lower side uses min(eps_d, lower_cap) instead of
@@ -299,8 +301,8 @@ def search(prep, eps1=0.5, max_bins=128, time_limit=60, max_depth=None, prune=Tr
                       tightens as eps halves."""
     if hold_short + free_short + short_slack > 1:
         raise ValueError("choose one of hold_short, free_short, short_slack")
-    if quota not in ("floor", "band"):
-        raise ValueError(f"quota must be 'floor' or 'band', got {quota!r}")
+    if quota not in ("floor", "band", "upper"):
+        raise ValueError(f"quota must be 'floor', 'band' or 'upper', got {quota!r}")
     if score not in ("sum", "product"):
         raise ValueError(f"score must be 'sum' or 'product', got {score!r}")
     X, ybin, p, b = prep["X"], prep["ybin"], prep["p"], prep["b"]
@@ -317,6 +319,8 @@ def search(prep, eps1=0.5, max_bins=128, time_limit=60, max_depth=None, prune=Tr
             pad = budget / n_tbins
             eps_low = eps if lower_cap is None else min(eps, lower_cap)
             lower = np.maximum(0, np.floor(b * (1 - eps_low) - pad))
+            if quota == "upper":                             # no lower side at all
+                lower = np.zeros(n_tbins)
             upper = np.ceil(b * (1 + eps) + pad)
             total_max = None
         t0 = time.perf_counter()

@@ -39,6 +39,8 @@ def check_node(node, prep, quota="floor", hold_short=False, free_short=False,
     if quota == "floor":
         assert np.all(counts >= b), "a quota floor is violated"
         assert (counts - b).sum() <= budget + 1e-6, "excess budget violated"
+    elif quota == "upper":
+        assert np.all(counts <= np.ceil(b * (1 + node.eps) + budget / len(b))), "upper side violated"
     else:
         pad = budget / len(b)
         eps_low = node.eps if lower_cap is None else min(node.eps, lower_cap)
@@ -155,6 +157,16 @@ def test_lower_cap_invariants():
     return len(nodes), max(n.depth for n in nodes)
 
 
+def test_upper_invariants():
+    prep = small_problem()
+    nodes = []
+    best, stats = mdl.search(prep, eps1=1.0, max_bins=12, max_depth=4, record=nodes, quota="upper")
+    assert best is not None and nodes, stats
+    for node in nodes:
+        check_node(node, prep, quota="upper")
+    return len(nodes), max(n.depth for n in nodes)
+
+
 def test_pruning_is_exact():
     prep = small_problem(seed=1)
     b1, s1 = mdl.search(prep, eps1=2.0, max_bins=12, max_depth=3, prune=True)
@@ -179,6 +191,8 @@ if __name__ == "__main__":
     print(f"band + short_slack: invariants hold on all {ns} nodes (depth up to {ds})")
     nl, dl = test_lower_cap_invariants()
     print(f"band + short_slack + lower_cap: invariants hold on all {nl} nodes (depth up to {dl})")
+    nu, du = test_upper_invariants()
+    print(f"upper-only quotas: invariants hold on all {nu} nodes (depth up to {du})")
     pruned, solved_p, solved_np = test_pruning_is_exact()
     print(f"pruning does not change the best score ({pruned} nodes pruned; "
           f"{solved_p} BIPs solved vs {solved_np} without pruning)")
