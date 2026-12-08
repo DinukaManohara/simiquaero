@@ -272,7 +272,8 @@ def prepare(df, target_col, components, size=None, pct=None, max_bins=128):
 
 def search(prep, eps1=0.5, max_bins=128, time_limit=60, max_depth=None, prune=True,
            verbose=False, record=None, count_boxes=True, score="sum", kl_floor=1e-4,
-           quota="floor", hold_short=False, free_short=False, short_slack=False):
+           quota="floor", hold_short=False, free_short=False, short_slack=False,
+           lower_cap=None):
     """Level-wise branch and bound.  Returns (best node or None, per-level stats).
     If `record` is a list, every feasible node created is appended to it.
     count_boxes=False scores without the gamma(#boxes) term.
@@ -283,6 +284,10 @@ def search(prep, eps1=0.5, max_bins=128, time_limit=60, max_depth=None, prune=Tr
     quota="floor"   : count_k >= b_k and sum_k (count_k - b_k) <= eps_d * M
     quota="band"    : b_k(1 - eps_d) - eps_d*M/K <= count_k <= b_k(1 + eps_d) + eps_d*M/K
                       (slack on both sides of every bin; K = number of target bins).
+    lower_cap       : band only - the lower side uses min(eps_d, lower_cap) instead of
+                      eps_d, b_k(1 - min(eps_d, lower_cap)) - eps_d*M/K, so it never
+                      vanishes at a loose start (e.g. 0.5: every bin at least about
+                      half covered).
     hold_short=True : when expanding a node, a target bin whose current count is
                       already below the level's lower bound gets that count as its
                       lower bound (it may not fall further; it no longer makes the
@@ -310,7 +315,8 @@ def search(prep, eps1=0.5, max_bins=128, time_limit=60, max_depth=None, prune=Tr
             lower, upper, total_max = b, np.full(n_tbins, np.inf), b.sum() + budget
         else:                                                # band: slack on both sides
             pad = budget / n_tbins
-            lower = np.maximum(0, np.floor(b * (1 - eps) - pad))
+            eps_low = eps if lower_cap is None else min(eps, lower_cap)
+            lower = np.maximum(0, np.floor(b * (1 - eps_low) - pad))
             upper = np.ceil(b * (1 + eps) + pad)
             total_max = None
         t0 = time.perf_counter()
